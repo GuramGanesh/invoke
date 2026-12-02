@@ -13,6 +13,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -37,13 +39,17 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
@@ -62,6 +68,7 @@ import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -87,6 +94,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -104,6 +112,7 @@ import org.invokevirtual.launcher.data.HomeCanvasState
 import org.invokevirtual.launcher.data.IconStyle
 import org.invokevirtual.launcher.data.LauncherSettings
 import org.invokevirtual.launcher.data.QuickContact
+import org.invokevirtual.launcher.data.SettingsStore
 import org.invokevirtual.launcher.data.TileSpan
 import org.invokevirtual.launcher.system.AppCatalog
 import org.invokevirtual.launcher.system.AppIconAsset
@@ -145,6 +154,9 @@ fun InvokeSheet(
     onLaunchApp: (InstalledApp) -> Unit,
     onLongPressApp: (InstalledApp) -> Unit,
     onLaunchShortcut: (AppShortcutItem) -> Unit,
+    onSearchGoogle: (String) -> Unit = {},
+    onRemoveRecentSearch: (String) -> Unit = {},
+    onClearRecentSearches: () -> Unit = {},
     onTogglePrivateSpace: (Boolean) -> Unit,
     onSavePickedContacts: (List<QuickContact>) -> Unit,
     onLongPressQuickContact: (QuickContact) -> Unit = {},
@@ -182,6 +194,9 @@ fun InvokeSheet(
             onLaunchApp = onLaunchApp,
             onLongPressApp = onLongPressApp,
             onLaunchShortcut = onLaunchShortcut,
+            onSearchGoogle = onSearchGoogle,
+            onRemoveRecentSearch = onRemoveRecentSearch,
+            onClearRecentSearches = onClearRecentSearches,
             onTogglePrivateSpace = onTogglePrivateSpace,
             onSavePickedContacts = onSavePickedContacts,
             onLongPressQuickContact = onLongPressQuickContact,
@@ -209,6 +224,9 @@ internal fun InvokeSheetContent(
     onTogglePrivateSpace: (Boolean) -> Unit,
     onSavePickedContacts: (List<QuickContact>) -> Unit,
     modifier: Modifier = Modifier,
+    onSearchGoogle: (String) -> Unit = {},
+    onRemoveRecentSearch: (String) -> Unit = {},
+    onClearRecentSearches: () -> Unit = {},
     onLongPressQuickContact: (QuickContact) -> Unit = {},
     showQuickPeople: Boolean = true,
     drawerTransparency: Float = 0f,
@@ -218,6 +236,7 @@ internal fun InvokeSheetContent(
     val context = LocalContext.current
     val inPreview = LocalInspectionMode.current
     val haptic = LocalHapticFeedback.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
@@ -253,9 +272,17 @@ internal fun InvokeSheetContent(
         listState.scrollToItem(0)
         if (autoFocusSearch && !inPreview) {
             delay(80.milliseconds)
-            runCatching { focusRequester.requestFocus() }
+            runCatching {
+                focusRequester.requestFocus()
+                keyboardController?.show()
+            }
         }
     }
+
+    val showRecentAppsInBrowse = !uiState.isSearching &&
+            uiState.activeFilter == InvokeFilter.ALL &&
+            uiState.recentApps.isNotEmpty()
+    val browseRecentAppsItemCount = if (showRecentAppsInBrowse) 2 else 0
 
     val showQuickPeopleInBrowse = showQuickPeople &&
         !uiState.isSearching &&
@@ -276,11 +303,12 @@ internal fun InvokeSheetContent(
 
     val sectionStartIndices = remember(
         uiState.sections,
+        browseRecentAppsItemCount,
         browseQuickPeopleItemCount,
         browsePinnedItemCount,
     ) {
         buildMap {
-            var itemIndex = browseQuickPeopleItemCount + browsePinnedItemCount
+            var itemIndex = browseRecentAppsItemCount + browseQuickPeopleItemCount + browsePinnedItemCount
             for (section in uiState.sections) {
                 put(section.letter, itemIndex)
                 itemIndex += 1 + section.apps.size
@@ -324,7 +352,7 @@ internal fun InvokeSheetContent(
                 .focusRequester(focusRequester),
             placeholder = {
                 Text(
-                    text = "Invoke apps, people, shortcuts, or math…",
+                    text = "Invoke apps, people, math, or Google…",
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -357,7 +385,12 @@ internal fun InvokeSheetContent(
             lineLimits = TextFieldLineLimits.SingleLine,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             onKeyboardAction = {
-                uiState.topMatch?.let(onLaunchApp)
+                val topApp = uiState.topMatch
+                if (topApp != null) {
+                    onLaunchApp(topApp)
+                } else if (uiState.isSearching) {
+                    onSearchGoogle(uiState.query.trim())
+                }
             },
             shape = RoundedCornerShape(percent = 50),
             colors = OutlinedTextFieldDefaults.colors(
@@ -391,6 +424,31 @@ internal fun InvokeSheetContent(
         )
     }
 
+    val recentSearchesStrip: @Composable () -> Unit = {
+        if (!uiState.isSearching && uiState.recentSearches.isNotEmpty()) {
+            RecentSearchesRow(
+                recentSearches = uiState.recentSearches,
+                cardAlpha = cardAlpha,
+                onSelectQuery = { query ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    searchFieldState.setTextAndPlaceCursorAtEnd(query)
+                    onQueryChange(query)
+                },
+                onRemoveQuery = { query ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onRemoveRecentSearch(query)
+                },
+                onClearAll = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClearRecentSearches()
+                },
+                modifier = Modifier
+                    .widthIn(max = 540.dp)
+                    .fillMaxWidth(),
+            )
+        }
+    }
+
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -398,6 +456,7 @@ internal fun InvokeSheetContent(
     ) {
         if (!bottomSearchBar) {
             searchBar()
+            recentSearchesStrip()
             filterStrip()
         }
 
@@ -429,6 +488,9 @@ internal fun InvokeSheetContent(
                         showQuickPeople && uiState.showContactPickerPromptInSearch
                     val hasShortcuts = uiState.matchingShortcuts.isNotEmpty()
                     val hasApps = uiState.rankedSearchResults.isNotEmpty()
+                    val hasAnyLocalResult =
+                        hasMath || hasContacts || hasContactPrompt || hasShortcuts || hasApps
+                    val trimmedQuery = uiState.query.trim()
 
                     if (reverseSearchLayout) {
                         uiState.mathResult?.let { math ->
@@ -438,6 +500,21 @@ internal fun InvokeSheetContent(
                                     cardAlpha = cardAlpha,
                                     modifier = Modifier.padding(
                                         top = if (hasApps || hasShortcuts || hasContacts || hasContactPrompt) 10.dp else 0.dp,
+                                    ),
+                                )
+                            }
+                        }
+
+                        if (!hasApps) {
+                            item(key = "google_search_card") {
+                                GoogleSearchCard(
+                                    query = trimmedQuery,
+                                    hasLocalMatches = hasAnyLocalResult,
+                                    isPrimaryEnterTarget = true,
+                                    cardAlpha = cardAlpha,
+                                    onClick = { onSearchGoogle(trimmedQuery) },
+                                    modifier = Modifier.padding(
+                                        bottom = if (hasShortcuts || hasContacts || hasContactPrompt) 10.dp else 0.dp,
                                     ),
                                 )
                             }
@@ -471,6 +548,16 @@ internal fun InvokeSheetContent(
                                         modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
                                     )
                                 }
+                            }
+                            item(key = "google_search_card") {
+                                GoogleSearchCard(
+                                    query = trimmedQuery,
+                                    hasLocalMatches = true,
+                                    isPrimaryEnterTarget = false,
+                                    cardAlpha = cardAlpha,
+                                    onClick = { onSearchGoogle(trimmedQuery) },
+                                    modifier = Modifier.padding(bottom = 10.dp),
+                                )
                             }
                         }
 
@@ -547,15 +634,6 @@ internal fun InvokeSheetContent(
                                     modifier = Modifier.padding(
                                         bottom = if (hasApps || hasShortcuts || hasMath) 10.dp else 0.dp,
                                     ),
-                                )
-                            }
-                        }
-
-                        if (!hasApps && !hasMath && !hasShortcuts && !hasContacts && !hasContactPrompt) {
-                            item(key = "empty_search") {
-                                EmptySearchCard(
-                                    query = uiState.query.trim(),
-                                    cardAlpha = cardAlpha,
                                 )
                             }
                         }
@@ -670,16 +748,42 @@ internal fun InvokeSheetContent(
                                     onLongClick = { onLongPressApp(app) },
                                 )
                             }
-                        } else if (!hasMath && !hasShortcuts && !hasContacts && !hasContactPrompt) {
-                            item(key = "empty_search") {
-                                EmptySearchCard(
-                                    query = uiState.query.trim(),
-                                    cardAlpha = cardAlpha,
-                                )
-                            }
+                        }
+
+                        item(key = "google_search_card") {
+                            GoogleSearchCard(
+                                query = trimmedQuery,
+                                hasLocalMatches = hasAnyLocalResult,
+                                isPrimaryEnterTarget = !hasApps,
+                                cardAlpha = cardAlpha,
+                                onClick = { onSearchGoogle(trimmedQuery) },
+                                modifier = Modifier.padding(
+                                    top = if (hasAnyLocalResult) 10.dp else 0.dp,
+                                ),
+                            )
                         }
                     }
                 } else {
+                    if (showRecentAppsInBrowse) {
+                        item(key = "recent_apps_header") {
+                            SectionHeaderLabel(
+                                title = "Recent",
+                                count = uiState.recentApps.size,
+                                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+                            )
+                        }
+                        item(key = "recent_apps_row") {
+                            RecentAppsRow(
+                                apps = uiState.recentApps,
+                                cardAlpha = cardAlpha,
+                                iconStyle = iconStyle,
+                                appCatalog = appCatalog,
+                                onLaunchApp = onLaunchApp,
+                                onLongPressApp = onLongPressApp,
+                            )
+                        }
+                    }
+
                     if (showQuickPeopleInBrowse) {
                         if (uiState.quickContacts.isEmpty()) {
                             item(key = "quick_people_banner") {
@@ -864,6 +968,7 @@ internal fun InvokeSheetContent(
 
         if (bottomSearchBar) {
             filterStrip()
+            recentSearchesStrip()
             searchBar()
         }
     }
@@ -1095,6 +1200,74 @@ private fun ShortcutResultRow(
 }
 
 @Composable
+private fun RecentAppsRow(
+    apps: List<InstalledApp>,
+    cardAlpha: Float,
+    iconStyle: IconStyle,
+    appCatalog: AppCatalog?,
+    onLaunchApp: (InstalledApp) -> Unit,
+    onLongPressApp: (InstalledApp) -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        apps.take(SettingsStore.MAX_RECENT_APPS).forEach { app ->
+            val iconAsset by produceState<AppIconAsset?>(initialValue = null, app, appCatalog) {
+                value = appCatalog?.loadIcon(app)
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = cardAlpha))
+                    .combinedClickable(
+                        onClick = { onLaunchApp(app) },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongPressApp(app)
+                        },
+                    )
+                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                NotificationBadgeBox(apps = listOf(app.key), iconSize = 44.dp) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        TileIconGlyph(
+                            iconAsset = iconAsset,
+                            fallbackGlyph = InvokeIcons.Apps,
+                            iconStyle = iconStyle,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = app.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        repeat((SettingsStore.MAX_RECENT_APPS - apps.size).coerceAtLeast(0)) {
+            Spacer(modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
 private fun InvokeAppRow(
     app: InstalledApp,
     isPinnedInDrawer: Boolean,
@@ -1263,43 +1436,173 @@ private fun SectionHeaderLabel(
 }
 
 @Composable
-private fun EmptySearchCard(
-    query: String,
+private fun RecentSearchesRow(
+    recentSearches: List<String>,
     cardAlpha: Float,
+    onSelectQuery: (String) -> Unit,
+    onRemoveQuery: (String) -> Unit,
+    onClearAll: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyRow(
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        items(recentSearches, key = { it.lowercase() }) { query ->
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = cardAlpha),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .heightIn(min = 38.dp)
+                    .clip(CircleShape)
+                    .clickable { onSelectQuery(query) },
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = InvokeIcons.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = query,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .clickable { onRemoveQuery(query) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = InvokeIcons.Close,
+                            contentDescription = "Remove $query from recent searches",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+            }
+        }
+        if (recentSearches.size >= 2) {
+            item(key = "clear_recent_searches") {
+                TextButton(
+                    onClick = onClearAll,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 38.dp),
+                ) {
+                    Text(
+                        text = "Clear",
+                        style = MaterialTheme.typography.labelMediumEmphasized,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoogleSearchCard(
+    query: String,
+    hasLocalMatches: Boolean,
+    isPrimaryEnterTarget: Boolean,
+    cardAlpha: Float,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
+        onClick = onClick,
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = cardAlpha),
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp),
+        modifier = modifier.fillMaxWidth(),
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .heightIn(min = 72.dp)
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Icon(
-                imageVector = InvokeIcons.Search,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(28.dp),
-            )
-            Text(
-                text = "No matches for \"$query\"",
-                style = MaterialTheme.typography.titleMediumEmphasized,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = "Try initials (like yt) or quick math (145 * 1.18)",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        if (isPrimaryEnterTarget) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = InvokeIcons.Search,
+                    contentDescription = null,
+                    tint = if (isPrimaryEnterTarget) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    },
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Search \"$query\" in Google",
+                    style = MaterialTheme.typography.titleMediumEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (hasLocalMatches) {
+                        "Open web results in Google app"
+                    } else {
+                        "No local matches · Tap or press Enter"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (isPrimaryEnterTarget) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "Enter",
+                        style = MaterialTheme.typography.labelSmallEmphasized,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                    )
+                }
+            } else {
+                Icon(
+                    imageVector = InvokeIcons.OpenInNew,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }

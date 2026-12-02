@@ -141,10 +141,13 @@ data class LauncherSettings(
     val showDockModeButton: Boolean = true,
     val dockApps: List<AppKey> = emptyList(),
     val pinnedDrawerApps: List<AppKey> = emptyList(),
+    val recentApps: List<AppKey> = emptyList(),
+    val recentSearches: List<String> = emptyList(),
     val drawerTransparency: Float = 0f,
     val showQuickPeople: Boolean = true,
     val bottomSearchBar: Boolean = false,
     val doubleTapToSleep: Boolean = false,
+    val swipeRightForGoogle: Boolean = true,
     val badgeStyle: BadgeStyle = BadgeStyle.OFF,
 ) {
     /** Night OLED mode forces true-black dark surfaces without mutating the user's daytime preference. */
@@ -186,10 +189,13 @@ class SettingsStore(private val context: Context) {
         val SHOW_DOCK_MODE_BUTTON = booleanPreferencesKey("show_dock_mode_button")
         val DOCK_APPS = stringPreferencesKey("dock_apps")
         val PINNED_DRAWER_APPS = stringPreferencesKey("pinned_drawer_apps")
+        val RECENT_APPS = stringPreferencesKey("recent_apps")
+        val RECENT_SEARCHES = stringPreferencesKey("recent_searches")
         val DRAWER_TRANSPARENCY = floatPreferencesKey("drawer_transparency")
         val SHOW_QUICK_PEOPLE = booleanPreferencesKey("show_quick_people")
         val BOTTOM_SEARCH_BAR = booleanPreferencesKey("bottom_search_bar")
         val DOUBLE_TAP_TO_SLEEP = booleanPreferencesKey("double_tap_to_sleep")
+        val SWIPE_RIGHT_FOR_GOOGLE = booleanPreferencesKey("swipe_right_for_google")
         val BADGE_STYLE = stringPreferencesKey("badge_style")
     }
 
@@ -246,10 +252,13 @@ class SettingsStore(private val context: Context) {
             showDockModeButton = prefs[Keys.SHOW_DOCK_MODE_BUTTON] ?: true,
             dockApps = decodeDockApps(prefs[Keys.DOCK_APPS].orEmpty()),
             pinnedDrawerApps = decodeAppKeys(prefs[Keys.PINNED_DRAWER_APPS].orEmpty()),
+            recentApps = decodeRecentApps(prefs[Keys.RECENT_APPS].orEmpty()),
+            recentSearches = decodeRecentSearches(prefs[Keys.RECENT_SEARCHES].orEmpty()),
             drawerTransparency = (prefs[Keys.DRAWER_TRANSPARENCY] ?: 0f).coerceIn(0f, 1f),
             showQuickPeople = prefs[Keys.SHOW_QUICK_PEOPLE] ?: true,
             bottomSearchBar = prefs[Keys.BOTTOM_SEARCH_BAR] ?: false,
             doubleTapToSleep = prefs[Keys.DOUBLE_TAP_TO_SLEEP] ?: false,
+            swipeRightForGoogle = prefs[Keys.SWIPE_RIGHT_FOR_GOOGLE] ?: true,
             badgeStyle = prefs[Keys.BADGE_STYLE]
                 ?.let { runCatching { BadgeStyle.valueOf(it) }.getOrNull() }
                 ?: BadgeStyle.OFF,
@@ -388,6 +397,42 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun addRecentSearch(rawQuery: String) {
+        val cleaned = sanitizeRecentQuery(rawQuery)
+        if (cleaned.isEmpty()) return
+        context.launcherDataStore.edit { prefs ->
+            val current = decodeRecentSearches(prefs[Keys.RECENT_SEARCHES].orEmpty())
+            val updated = (listOf(cleaned) + current.filterNot { it.equals(cleaned, ignoreCase = true) })
+                .take(MAX_RECENT_SEARCHES)
+            prefs[Keys.RECENT_SEARCHES] = encodeRecentSearches(updated)
+        }
+    }
+
+    suspend fun removeRecentSearch(query: String) {
+        context.launcherDataStore.edit { prefs ->
+            val updated = decodeRecentSearches(prefs[Keys.RECENT_SEARCHES].orEmpty())
+                .filterNot { it.equals(query.trim(), ignoreCase = true) }
+            if (updated.isEmpty()) {
+                prefs.remove(Keys.RECENT_SEARCHES)
+            } else {
+                prefs[Keys.RECENT_SEARCHES] = encodeRecentSearches(updated)
+            }
+        }
+    }
+
+    suspend fun clearRecentSearches() {
+        context.launcherDataStore.edit { it.remove(Keys.RECENT_SEARCHES) }
+    }
+
+    suspend fun addRecentApp(appKey: AppKey) {
+        context.launcherDataStore.edit { prefs ->
+            val current = decodeRecentApps(prefs[Keys.RECENT_APPS].orEmpty())
+            val updated = (listOf(appKey) + current.filterNot { it == appKey })
+                .take(MAX_RECENT_APPS)
+            prefs[Keys.RECENT_APPS] = encodeRecentApps(updated)
+        }
+    }
+
     suspend fun setDrawerTransparency(transparency: Float) {
         context.launcherDataStore.edit {
             it[Keys.DRAWER_TRANSPARENCY] = transparency.coerceIn(0f, 1f)
@@ -408,6 +453,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setDoubleTapToSleep(enabled: Boolean) {
         context.launcherDataStore.edit { it[Keys.DOUBLE_TAP_TO_SLEEP] = enabled }
+    }
+
+    suspend fun setSwipeRightForGoogle(enabled: Boolean) {
+        context.launcherDataStore.edit { it[Keys.SWIPE_RIGHT_FOR_GOOGLE] = enabled }
     }
 
     suspend fun setBadgeStyle(style: BadgeStyle) {
@@ -444,6 +493,8 @@ class SettingsStore(private val context: Context) {
 
     companion object {
         const val MAX_DOCK_APPS = 4
+        const val MAX_RECENT_APPS = 4
+        const val MAX_RECENT_SEARCHES = 5
         private const val RECORD_SEP = '\u001E'
         private const val FIELD_SEP = '\u001F'
 
@@ -467,5 +518,31 @@ class SettingsStore(private val context: Context) {
 
         internal fun decodeDockApps(raw: String): List<AppKey> =
             decodeAppKeys(raw).take(MAX_DOCK_APPS)
+
+        internal fun encodeRecentApps(apps: List<AppKey>): String =
+            encodeAppKeys(apps.take(MAX_RECENT_APPS))
+
+        internal fun decodeRecentApps(raw: String): List<AppKey> =
+            decodeAppKeys(raw).take(MAX_RECENT_APPS)
+
+        internal fun encodeRecentSearches(queries: List<String>): String =
+            queries
+                .map(::sanitizeRecentQuery)
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
+                .take(MAX_RECENT_SEARCHES)
+                .joinToString(RECORD_SEP.toString())
+
+        internal fun decodeRecentSearches(raw: String): List<String> {
+            if (raw.isEmpty()) return emptyList()
+            return raw.split(RECORD_SEP)
+                .map(::sanitizeRecentQuery)
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
+                .take(MAX_RECENT_SEARCHES)
+        }
+
+        private fun sanitizeRecentQuery(value: String): String =
+            value.replace(RECORD_SEP, ' ').replace(FIELD_SEP, ' ').trim()
     }
 }

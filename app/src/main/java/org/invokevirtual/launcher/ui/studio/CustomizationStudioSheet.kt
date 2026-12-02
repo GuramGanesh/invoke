@@ -145,6 +145,7 @@ data class StudioActions(
     val onToggleShowQuickPeople: (Boolean) -> Unit = {},
     val onToggleBottomSearchBar: (Boolean) -> Unit = {},
     val onToggleDoubleTapToSleep: (Boolean) -> Unit = {},
+    val onToggleSwipeRightForGoogle: (Boolean) -> Unit = {},
     val onSelectBadgeStyle: (BadgeStyle) -> Unit = {},
     val onRequestSetDefaultLauncher: () -> Unit = {},
 )
@@ -987,7 +988,7 @@ internal fun CustomizationStudioContent(
                                             }
                                             if (settings.dockApps.isEmpty()) {
                                                 Text(
-                                                    text = "Currently using smart defaults (Phone, Messages, Camera).",
+                                                    text = "Currently using smart defaults (Phone, Messages, Camera) with the Invoke settings button.",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
@@ -1159,13 +1160,22 @@ internal fun CustomizationStudioContent(
                 }
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                item(key = "gestures") {
-                    StudioSection(title = "Gestures") {
-                        DoubleTapToSleepControls(
-                            enabled = settings.doubleTapToSleep,
-                            onToggle = actions.onToggleDoubleTapToSleep,
+            item(key = "gestures") {
+                StudioSection(title = "Gestures") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StudioSwitchRow(
+                            title = "Swipe Right for Google",
+                            subtitle = "Swipe from left to right on Home to open the Google page",
+                            checked = settings.swipeRightForGoogle,
+                            shape = RoundedCornerShape(20.dp),
+                            onCheckedChange = actions.onToggleSwipeRightForGoogle,
                         )
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            DoubleTapToSleepControls(
+                                enabled = settings.doubleTapToSleep,
+                                onToggle = actions.onToggleDoubleTapToSleep,
+                            )
+                        }
                     }
                 }
             }

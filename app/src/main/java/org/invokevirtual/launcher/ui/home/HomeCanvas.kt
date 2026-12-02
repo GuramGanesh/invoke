@@ -5,6 +5,7 @@ import android.graphics.Rect
 import android.provider.AlarmClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -13,6 +14,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -46,6 +49,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +64,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -84,8 +91,11 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.launch
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
@@ -106,11 +116,13 @@ import org.invokevirtual.launcher.system.AppKey
 import org.invokevirtual.launcher.system.AppShortcutItem
 import org.invokevirtual.launcher.system.ContactsPickerHelper
 import org.invokevirtual.launcher.system.DoubleTapAction
+import org.invokevirtual.launcher.system.GooglePageLauncher
 import org.invokevirtual.launcher.system.InstalledApp
 import org.invokevirtual.launcher.system.ScreenLock
 import org.invokevirtual.launcher.system.ScreenLockService
 import org.invokevirtual.launcher.system.WidgetHostController
 import org.invokevirtual.launcher.system.doubleTapAction
+import org.invokevirtual.launcher.system.shouldOpenGooglePage
 import org.invokevirtual.launcher.ui.components.AppActionSheet
 import org.invokevirtual.launcher.ui.invoke.InvokeFilter
 import org.invokevirtual.launcher.ui.invoke.InvokeSheet
@@ -179,6 +191,9 @@ fun HomeCanvas(
     onInvokeQueryChange: (String) -> Unit = {},
     onInvokeClearQuery: () -> Unit = {},
     onInvokeSelectFilter: (InvokeFilter) -> Unit = {},
+    onRecordSearch: (String) -> Unit = {},
+    onRemoveRecentSearch: (String) -> Unit = {},
+    onClearRecentSearches: () -> Unit = {},
     onTogglePrivateSpace: (Boolean) -> Unit = {},
     onSavePickedContacts: (List<QuickContact>) -> Unit = {},
     onRemoveQuickContact: (String) -> Unit = {},
@@ -352,10 +367,29 @@ fun HomeCanvas(
     }
 
     var dragAccumulator by remember { mutableFloatStateOf(0f) }
+    var horizontalDragAccumulator by remember { mutableFloatStateOf(0f) }
+    var hasCrossedGoogleThreshold by remember { mutableStateOf(false) }
+    val horizontalPeekAnim = remember { Animatable(0f) }
+    val coroutineScope = rememberCoroutineScope()
     val doubleTapExclusions = remember { DoubleTapExclusions() }
     var rootOrigin by remember { mutableStateOf(Offset.Zero) }
     val gridState = rememberLazyGridState()
-    val swipeThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
+    val density = LocalDensity.current
+    val swipeThresholdPx = with(density) { 48.dp.toPx() }
+    val googleSwipeThresholdPx = with(density) { 56.dp.toPx() }
+    val maxPeekShiftPx = with(density) { 72.dp.toPx() }
+    val layoutDirection = LocalLayoutDirection.current
+    val isRtl = layoutDirection == LayoutDirection.Rtl
+    val peekReturnSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+    val anyOverlayOpen = invokeSheetOpen ||
+        studioOpen ||
+        widgetPickerOpen ||
+        addAppSheetOpen ||
+        openFolderId != null ||
+        manageFolderAppsId != null ||
+        actionTargetApp != null ||
+        actionTargetContact != null ||
+        modeMenuExpanded
     var overscrollDeltaY by remember { mutableFloatStateOf(0f) }
     var scrollConsumedInGesture by remember { mutableFloatStateOf(0f) }
     var drawerTriggeredInGesture by remember { mutableStateOf(false) }
@@ -388,7 +422,7 @@ fun HomeCanvas(
                         if (overscrollDeltaY < -swipeThresholdPx) {
                             drawerTriggeredInGesture = true
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            openInvokeSheet(false)
+                            openInvokeSheet(true)
                             return available
                         } else if (overscrollDeltaY > swipeThresholdPx) {
                             drawerTriggeredInGesture = true
@@ -410,7 +444,7 @@ fun HomeCanvas(
                     if (fastSwipeUp) {
                         drawerTriggeredInGesture = true
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        openInvokeSheet(false)
+                        openInvokeSheet(true)
                         return available
                     } else if (fastSwipeDown) {
                         drawerTriggeredInGesture = true
@@ -461,7 +495,7 @@ fun HomeCanvas(
                     onDragEnd = {
                         if (!isEditMode && !invokeSheetOpen) {
                             if (dragAccumulator < -swipeThresholdPx) {
-                                openInvokeSheet(false)
+                                openInvokeSheet(true)
                             } else if (dragAccumulator > swipeThresholdPx) {
                                 openStatusBar()
                             }
@@ -470,6 +504,63 @@ fun HomeCanvas(
                     },
                     onVerticalDrag = { _, dragAmount ->
                         dragAccumulator += dragAmount
+                    },
+                )
+            }
+            .pointerInput(settings.swipeRightForGoogle, isEditMode, anyOverlayOpen, isRtl, reducedMotion) {
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        horizontalDragAccumulator = 0f
+                        hasCrossedGoogleThreshold = false
+                    },
+                    onDragEnd = {
+                        val shouldOpen = shouldOpenGooglePage(
+                            dragDeltaX = horizontalDragAccumulator,
+                            thresholdPx = googleSwipeThresholdPx,
+                            enabled = settings.swipeRightForGoogle,
+                            isEditMode = isEditMode,
+                            isOverlayOpen = anyOverlayOpen,
+                            isRtl = isRtl,
+                        )
+                        horizontalDragAccumulator = 0f
+                        hasCrossedGoogleThreshold = false
+                        if (!reducedMotion && horizontalPeekAnim.value != 0f) {
+                            coroutineScope.launch { horizontalPeekAnim.animateTo(0f, peekReturnSpec) }
+                        }
+                        if (shouldOpen) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            GooglePageLauncher.open(context, reducedMotion)
+                        }
+                    },
+                    onDragCancel = {
+                        horizontalDragAccumulator = 0f
+                        hasCrossedGoogleThreshold = false
+                        if (!reducedMotion && horizontalPeekAnim.value != 0f) {
+                            coroutineScope.launch { horizontalPeekAnim.animateTo(0f, peekReturnSpec) }
+                        }
+                    },
+                    onHorizontalDrag = { _, dragAmount ->
+                        if (settings.swipeRightForGoogle && !isEditMode && !anyOverlayOpen) {
+                            horizontalDragAccumulator += dragAmount
+                            val directionalDelta = if (isRtl) {
+                                -horizontalDragAccumulator
+                            } else {
+                                horizontalDragAccumulator
+                            }
+                            val crossedNow = directionalDelta > googleSwipeThresholdPx
+                            if (crossedNow && !hasCrossedGoogleThreshold) {
+                                hasCrossedGoogleThreshold = true
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            } else if (!crossedNow) {
+                                hasCrossedGoogleThreshold = false
+                            }
+                            if (!reducedMotion) {
+                                val rawShift = (directionalDelta.coerceAtLeast(0f) * 0.35f)
+                                    .coerceIn(0f, maxPeekShiftPx)
+                                val signedShift = if (isRtl) -rawShift else rawShift
+                                coroutineScope.launch { horizontalPeekAnim.snapTo(signedShift) }
+                            }
+                        }
                     },
                 )
             },
@@ -487,7 +578,6 @@ fun HomeCanvas(
             settings.showGlanceBattery ||
             settings.showGlanceAlarm ||
             settings.showClockModeBadge
-        val layoutDirection = LocalLayoutDirection.current
         val statusTopInset = WindowInsets.statusBars
             .union(WindowInsets.displayCutout)
             .asPaddingValues()
@@ -500,7 +590,11 @@ fun HomeCanvas(
             .calculateBottomPadding()
 
         Row(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationX = if (reducedMotion) 0f else horizontalPeekAnim.value
+                },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (isExpanded && settings.showDock) {
@@ -535,6 +629,23 @@ fun HomeCanvas(
                     }
                     .nestedScroll(drawerSwipeNestedScroll),
             ) {
+                var draggingBlockId by remember { mutableStateOf<String?>(null) }
+                var dragFingerGridPos by remember { mutableStateOf(Offset.Zero) }
+                var dragTouchInItem by remember { mutableStateOf(Offset.Zero) }
+                var pendingSwapTargetKey by remember { mutableStateOf<String?>(null) }
+                val currentVisibleBlocks by rememberUpdatedState(visibleBlocks)
+                val currentEffectiveBlocks by rememberUpdatedState(effectiveBlocks)
+
+                LaunchedEffect(visibleBlocks) {
+                    pendingSwapTargetKey = null
+                }
+                LaunchedEffect(isEditMode) {
+                    if (!isEditMode) {
+                        draggingBlockId = null
+                        pendingSwapTargetKey = null
+                    }
+                }
+
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(gridColumns),
                     state = gridState,
@@ -591,7 +702,7 @@ fun HomeCanvas(
                                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                                         )
                                         Text(
-                                            text = "Tap any item to change size, shape, color, or position",
+                                            text = "Tap to customize · Long-press & drag to move",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.82f),
                                             maxLines = 1,
@@ -634,11 +745,84 @@ fun HomeCanvas(
                             GridItemSpan(cols)
                         },
                     ) { index, block ->
-                        val animateMod = if (reducedMotion) {
+                        val isDraggingThis = isEditMode && draggingBlockId == block.id
+                        val animateMod = if (reducedMotion || isDraggingThis) {
                             Modifier
                         } else {
                             Modifier.animateItem(placementSpec = itemPlacementSpec)
                         }
+                        val dragMod = if (isEditMode) {
+                            Modifier
+                                .zIndex(if (isDraggingThis) 10f else 0f)
+                                .graphicsLayer {
+                                    if (isDraggingThis) {
+                                        val draggedInfo = gridState.layoutInfo.visibleItemsInfo
+                                            .firstOrNull { it.key == block.id }
+                                        if (draggedInfo != null) {
+                                            translationX = dragFingerGridPos.x - (draggedInfo.offset.x + dragTouchInItem.x)
+                                            translationY = dragFingerGridPos.y - (draggedInfo.offset.y + dragTouchInItem.y)
+                                        }
+                                        val lift = if (reducedMotion) 1f else 1.03f
+                                        scaleX = lift
+                                        scaleY = lift
+                                    }
+                                }
+                                .pointerInput(block.id) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { startOffset ->
+                                            val startInfo = gridState.layoutInfo.visibleItemsInfo
+                                                .firstOrNull { it.key == block.id }
+                                                ?: return@detectDragGesturesAfterLongPress
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            selectedBlockId = block.id
+                                            draggingBlockId = block.id
+                                            pendingSwapTargetKey = null
+                                            dragTouchInItem = startOffset
+                                            dragFingerGridPos = Offset(
+                                                x = startInfo.offset.x + startOffset.x,
+                                                y = startInfo.offset.y + startOffset.y,
+                                            )
+                                        },
+                                        onDragEnd = {
+                                            draggingBlockId = null
+                                            pendingSwapTargetKey = null
+                                        },
+                                        onDragCancel = {
+                                            draggingBlockId = null
+                                            pendingSwapTargetKey = null
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            if (draggingBlockId != block.id) return@detectDragGesturesAfterLongPress
+                                            change.consume()
+                                            dragFingerGridPos += dragAmount
+                                            val blocks = currentVisibleBlocks
+                                            val currentIndex = blocks.indexOfFirst { it.id == block.id }
+                                            if (currentIndex < 0) return@detectDragGesturesAfterLongPress
+                                            val blockIndexById = blocks.withIndex().associate { it.value.id to it.index }
+                                            val targetInfo = gridState.layoutInfo.visibleItemsInfo.firstOrNull { candidate ->
+                                                val key = candidate.key as? String ?: return@firstOrNull false
+                                                if (key == block.id || key !in blockIndexById) return@firstOrNull false
+                                                dragFingerGridPos.x >= candidate.offset.x &&
+                                                    dragFingerGridPos.x <= candidate.offset.x + candidate.size.width &&
+                                                    dragFingerGridPos.y >= candidate.offset.y &&
+                                                    dragFingerGridPos.y <= candidate.offset.y + candidate.size.height
+                                            } ?: return@detectDragGesturesAfterLongPress
+                                            val targetKey = targetInfo.key as? String ?: return@detectDragGesturesAfterLongPress
+                                            if (pendingSwapTargetKey == targetKey) return@detectDragGesturesAfterLongPress
+                                            val targetIndex = blockIndexById[targetKey] ?: return@detectDragGesturesAfterLongPress
+                                            val delta = targetIndex - currentIndex
+                                            if (delta != 0) {
+                                                pendingSwapTargetKey = targetKey
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                canvasActions.onMoveBlock(block.id, delta, currentEffectiveBlocks)
+                                            }
+                                        },
+                                    )
+                                }
+                        } else {
+                            Modifier
+                        }
+                        val itemMod = animateMod.then(dragMod)
                         val isBlockSelected = isEditMode && block.id == selectedBlockId
                         val previewOverride = liveWidgetResizePreview
                             ?.takeIf { it.first == block.id }
@@ -683,7 +867,7 @@ fun HomeCanvas(
                                         }
                                     },
                                     onSelectInEdit = { selectedBlockId = block.id },
-                                    modifier = animateMod,
+                                    modifier = itemMod,
                                 )
                             }
 
@@ -715,7 +899,7 @@ fun HomeCanvas(
                                         selectedBlockId = block.id
                                     },
                                     onSelectInEdit = { selectedBlockId = block.id },
-                                    modifier = animateMod,
+                                    modifier = itemMod,
                                 )
                             }
 
@@ -741,7 +925,7 @@ fun HomeCanvas(
                                     onClick = { ContactsPickerHelper.dialContact(context, contact) },
                                     onLongClick = { actionTargetContact = contact },
                                     onSelectInEdit = { selectedBlockId = block.id },
-                                    modifier = animateMod,
+                                    modifier = itemMod,
                                 )
                             }
 
@@ -771,7 +955,7 @@ fun HomeCanvas(
                                         selectedBlockId = block.id
                                     },
                                     onSelectInEdit = { selectedBlockId = block.id },
-                                    modifier = animateMod,
+                                    modifier = itemMod,
                                 )
                             }
 
@@ -789,7 +973,7 @@ fun HomeCanvas(
                                     isEditMode = isEditMode,
                                     isSelected = isBlockSelected,
                                     onSelectInEdit = { selectedBlockId = block.id },
-                                    modifier = animateMod,
+                                    modifier = itemMod,
                                 )
                             }
 
@@ -808,7 +992,7 @@ fun HomeCanvas(
                                     isEditMode = isEditMode,
                                     isSelected = isBlockSelected,
                                     onSelectInEdit = { selectedBlockId = block.id },
-                                    modifier = animateMod.excludeFromDoubleTap(doubleTapExclusions, block.id),
+                                    modifier = itemMod.excludeFromDoubleTap(doubleTapExclusions, block.id),
                                 )
                             }
                         }
@@ -1110,6 +1294,54 @@ fun HomeCanvas(
                 }
             }
         }
+
+        val peekMagnitude = abs(horizontalPeekAnim.value)
+        if (!reducedMotion && peekMagnitude > 2f) {
+            val triggerShift = (googleSwipeThresholdPx * 0.35f).coerceAtLeast(1f)
+            val peekFraction = (peekMagnitude / triggerShift).coerceIn(0f, 1f)
+            val isReady = peekMagnitude >= triggerShift
+            Surface(
+                shape = CircleShape,
+                color = if (isReady) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                contentColor = if (isReady) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                tonalElevation = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 16.dp)
+                    .graphicsLayer {
+                        val edgeOffset = (1f - peekFraction) * -28f
+                        translationX = if (isRtl) -edgeOffset else edgeOffset
+                        alpha = peekFraction
+                        val scale = 0.85f + 0.15f * peekFraction
+                        scaleX = scale
+                        scaleY = scale
+                    },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = InvokeIcons.Search,
+                        contentDescription = "Google",
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Google",
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                    )
+                }
+            }
+        }
     }
 
     if (invokeSheetOpen) {
@@ -1126,6 +1358,9 @@ fun HomeCanvas(
             onSelectFilter = onInvokeSelectFilter,
             onDismiss = closeInvokeSheet,
             onLaunchApp = { app ->
+                if (invokeUiState.isSearching && invokeUiState.query.trim().length >= 2) {
+                    onRecordSearch(invokeUiState.query)
+                }
                 closeInvokeSheet()
                 onLaunchApp(app, null)
             },
@@ -1134,9 +1369,19 @@ fun HomeCanvas(
                 actionTargetApp = app
             },
             onLaunchShortcut = { shortcut ->
+                if (invokeUiState.isSearching && invokeUiState.query.trim().length >= 2) {
+                    onRecordSearch(invokeUiState.query)
+                }
                 closeInvokeSheet()
                 appCatalog?.startShortcut(shortcut)
             },
+            onSearchGoogle = { query ->
+                onRecordSearch(query)
+                closeInvokeSheet()
+                GooglePageLauncher.search(context, query)
+            },
+            onRemoveRecentSearch = onRemoveRecentSearch,
+            onClearRecentSearches = onClearRecentSearches,
             onTogglePrivateSpace = onTogglePrivateSpace,
             onSavePickedContacts = onSavePickedContacts,
             onLongPressQuickContact = { contact ->

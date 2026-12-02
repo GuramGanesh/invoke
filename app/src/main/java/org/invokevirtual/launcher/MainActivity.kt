@@ -252,6 +252,9 @@ class MainActivity : ComponentActivity() {
                         scope.launch { container.settingsStore.setDoubleTapToSleep(enabled) }
                         if (!enabled) ScreenLockService.disable()
                     },
+                    onToggleSwipeRightForGoogle = { enabled ->
+                        scope.launch { container.settingsStore.setSwipeRightForGoogle(enabled) }
+                    },
                     onSelectBadgeStyle = { style ->
                         scope.launch { container.settingsStore.setBadgeStyle(style) }
                     },
@@ -584,6 +587,9 @@ class MainActivity : ComponentActivity() {
                             scope.launch { container.settingsStore.setWorkspaceMode(mode) }
                         },
                         onLaunchApp = { app, bounds ->
+                            if (!app.isPrivateSpace) {
+                                scope.launch { container.settingsStore.addRecentApp(app.key) }
+                            }
                             container.appCatalog.launch(
                                 app = app,
                                 sourceBounds = bounds,
@@ -602,6 +608,9 @@ class MainActivity : ComponentActivity() {
                         onInvokeQueryChange = invokeViewModel::onQueryChange,
                         onInvokeClearQuery = invokeViewModel::clearQuery,
                         onInvokeSelectFilter = invokeViewModel::selectFilter,
+                        onRecordSearch = invokeViewModel::recordSearch,
+                        onRemoveRecentSearch = invokeViewModel::removeRecentSearch,
+                        onClearRecentSearches = invokeViewModel::clearRecentSearches,
                         onTogglePrivateSpace = invokeViewModel::togglePrivateSpace,
                         onSavePickedContacts = invokeViewModel::savePickedContacts,
                         onRemoveQuickContact = invokeViewModel::removeQuickContact,

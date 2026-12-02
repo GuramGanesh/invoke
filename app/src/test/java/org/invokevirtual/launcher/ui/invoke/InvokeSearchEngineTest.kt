@@ -132,4 +132,37 @@ class InvokeSearchEngineTest {
         val dockDecoded = SettingsStore.decodeDockApps(SettingsStore.encodeDockApps(keys))
         assertEquals(SettingsStore.MAX_DOCK_APPS, dockDecoded.size)
     }
+
+    @Test
+    fun `recent searches serialization deduplicates, sanitizes, and caps at 5`() {
+        val rawQueries = listOf(
+            "  weather  ",
+            "Weather",
+            "pixel 9",
+            "yt",
+            "145 * 1.18",
+            "   ",
+            "spotify",
+            "maps",
+        )
+        val encoded = SettingsStore.encodeRecentSearches(rawQueries)
+        val decoded = SettingsStore.decodeRecentSearches(encoded)
+
+        assertEquals(SettingsStore.MAX_RECENT_SEARCHES, decoded.size)
+        assertEquals(listOf("weather", "pixel 9", "yt", "145 * 1.18", "spotify"), decoded)
+        assertTrue(SettingsStore.decodeRecentSearches("").isEmpty())
+    }
+
+    @Test
+    fun `recent apps serialization deduplicates and caps at 4`() {
+        val keys = (1..6).map { i ->
+            AppKey("com.example.recent$i", "com.example.recent$i.MainActivity", 0L)
+        }
+        val encoded = SettingsStore.encodeRecentApps(keys + keys.first())
+        val decoded = SettingsStore.decodeRecentApps(encoded)
+
+        assertEquals(SettingsStore.MAX_RECENT_APPS, decoded.size)
+        assertEquals(keys.take(SettingsStore.MAX_RECENT_APPS), decoded)
+        assertTrue(SettingsStore.decodeRecentApps("").isEmpty())
+    }
 }

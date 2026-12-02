@@ -43,6 +43,8 @@ data class InvokeUiState(
     val sections: List<LetterSection> = emptyList(),
     val pinnedDrawerApps: List<InstalledApp> = emptyList(),
     val pinnedDrawerKeys: Set<AppKey> = emptySet(),
+    val recentApps: List<InstalledApp> = emptyList(),
+    val recentSearches: List<String> = emptyList(),
     val matchingShortcuts: List<AppShortcutItem> = emptyList(),
     val quickContacts: List<QuickContact> = emptyList(),
     val matchingContacts: List<QuickContact> = emptyList(),
@@ -64,7 +66,7 @@ class InvokeViewModel(
     private val appCatalog: AppCatalog,
     homeCanvasStore: HomeCanvasStore,
     private val quickContactsStore: QuickContactsStore,
-    settingsStore: SettingsStore,
+    private val settingsStore: SettingsStore,
 ) : ViewModel() {
 
     private val _query = MutableStateFlow("")
@@ -76,10 +78,16 @@ class InvokeViewModel(
         .mapLatest { q -> appCatalog.searchShortcuts(q) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val pinnedDrawerKeysFlow: StateFlow<List<AppKey>> = settingsStore.settings
-        .map { it.pinnedDrawerApps }
+    private data class DrawerPrefs(
+        val pinnedDrawerApps: List<AppKey> = emptyList(),
+        val recentApps: List<AppKey> = emptyList(),
+        val recentSearches: List<String> = emptyList(),
+    )
+
+    private val drawerSettingsFlow: StateFlow<DrawerPrefs> = settingsStore.settings
+        .map { DrawerPrefs(it.pinnedDrawerApps, it.recentApps, it.recentSearches) }
         .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DrawerPrefs())
 
     val uiState: StateFlow<InvokeUiState> = combine(
         _query,
@@ -89,7 +97,7 @@ class InvokeViewModel(
         shortcutMatches,
         appCatalog.privateSpace,
         quickContactsStore.contacts,
-        pinnedDrawerKeysFlow,
+        drawerSettingsFlow,
     ) { values ->
         val query = values[0] as String
         val requestedFilter = values[1] as InvokeFilter
@@ -102,12 +110,13 @@ class InvokeViewModel(
         @Suppress("UNCHECKED_CAST")
         val quickContacts = values[6] as List<QuickContact>
 
-        @Suppress("UNCHECKED_CAST")
-        val pinnedDrawerOrder = values[7] as List<AppKey>
+        val drawerPrefs = values[7] as DrawerPrefs
 
         val appsByKey = allApps.associateBy { it.key }
-        val pinnedDrawerApps = pinnedDrawerOrder.mapNotNull { appsByKey[it] }
+        val pinnedDrawerApps = drawerPrefs.pinnedDrawerApps.mapNotNull { appsByKey[it] }
         val pinnedDrawerKeys = pinnedDrawerApps.map { it.key }.toSet()
+        val recentApps = drawerPrefs.recentApps.mapNotNull { appsByKey[it] }
+        val recentSearches = drawerPrefs.recentSearches
 
         val hasWorkApps = allApps.any { it.isWorkProfile }
         val activeFilter = if (requestedFilter == InvokeFilter.WORK && !hasWorkApps) {
@@ -150,6 +159,8 @@ class InvokeViewModel(
             sections = sections,
             pinnedDrawerApps = pinnedDrawerApps,
             pinnedDrawerKeys = pinnedDrawerKeys,
+            recentApps = recentApps,
+            recentSearches = recentSearches,
             matchingShortcuts = if (isSearching) shortcuts else emptyList(),
             quickContacts = quickContacts,
             matchingContacts = matchingContacts,
@@ -186,6 +197,25 @@ class InvokeViewModel(
     fun removeQuickContact(lookupKey: String) {
         viewModelScope.launch {
             quickContactsStore.removeContact(lookupKey)
+        }
+    }
+
+    fun recordSearch(rawQuery: String) {
+        if (rawQuery.isBlank()) return
+        viewModelScope.launch {
+            settingsStore.addRecentSearch(rawQuery)
+        }
+    }
+
+    fun removeRecentSearch(query: String) {
+        viewModelScope.launch {
+            settingsStore.removeRecentSearch(query)
+        }
+    }
+
+    fun clearRecentSearches() {
+        viewModelScope.launch {
+            settingsStore.clearRecentSearches()
         }
     }
 

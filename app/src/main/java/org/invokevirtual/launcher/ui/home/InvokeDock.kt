@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -77,10 +78,12 @@ import org.invokevirtual.launcher.data.WidgetHeightTier
 import org.invokevirtual.launcher.data.WorkspaceMode
 import org.invokevirtual.launcher.system.AppCatalog
 import org.invokevirtual.launcher.system.AppIconAsset
+import org.invokevirtual.launcher.system.GooglePageLauncher
 import org.invokevirtual.launcher.system.InstalledApp
 import org.invokevirtual.launcher.ui.components.InteractiveColorPicker
 import org.invokevirtual.launcher.ui.components.NotificationBadgeBox
 import org.invokevirtual.launcher.ui.theme.InvokeIcons
+import org.invokevirtual.launcher.ui.theme.LocalReducedMotion
 import org.invokevirtual.launcher.ui.theme.toContainerShape
 import kotlin.math.roundToInt
 
@@ -112,6 +115,7 @@ fun InvokeBottomDock(
     modifier: Modifier = Modifier,
 ) {
     val searchCd = stringResource(R.string.cd_search_invoke)
+    val settingsCd = stringResource(R.string.cd_invoke_settings)
     val modesCd = stringResource(R.string.cd_workspace_modes)
     val closeCd = stringResource(R.string.cd_close_menu)
 
@@ -125,6 +129,9 @@ fun InvokeBottomDock(
     ) {
         when (dockStyle) {
             DockStyle.TOOLBAR -> {
+                val context = LocalContext.current
+                val reducedMotion = LocalReducedMotion.current
+                val compactToolbar = quickActions.size >= 4 && showModeButton
                 HorizontalFloatingToolbar(
                     expanded = true,
                     modifier = Modifier
@@ -135,21 +142,29 @@ fun InvokeBottomDock(
                         toolbarContentColor = MaterialTheme.colorScheme.onSurface,
                     ),
                 ) {
+                    GoogleDockButton(
+                        compact = compactToolbar,
+                        onClick = { GooglePageLauncher.openSearchBar(context, reducedMotion) },
+                    )
+
                     quickActions.forEach { action ->
                         DockActionSlotButton(
                             action = action,
                             iconStyle = iconStyle,
                             appCatalog = appCatalog,
+                            compact = compactToolbar,
                         )
                     }
 
                     if (quickActions.isNotEmpty()) {
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(2.dp))
                     }
 
-                    InvokeSearchPillButton(
-                        searchCd = searchCd,
-                        onClick = onInvokeSearchClick,
+                    InvokeSettingsPillButton(
+                        settingsCd = settingsCd,
+                        compact = compactToolbar,
+                        iconOnly = compactToolbar,
+                        onClick = onOpenStudio,
                     )
                 }
             }
@@ -324,10 +339,43 @@ fun InvokeBottomDock(
 }
 
 @Composable
+private fun GoogleDockButton(
+    compact: Boolean,
+    onClick: () -> Unit,
+) {
+    val slotSize = if (compact) 44.dp else 50.dp
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .size(slotSize)
+            .clip(CircleShape)
+            .semantics { contentDescription = "Google search" }
+            .combinedClickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.secondaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = InvokeIcons.GoogleG,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun DockActionSlotButton(
     action: DockQuickAction,
     iconStyle: IconStyle,
     appCatalog: AppCatalog?,
+    compact: Boolean = false,
 ) {
     val haptic = LocalHapticFeedback.current
     val iconAsset by produceState<AppIconAsset?>(initialValue = null, action.app, appCatalog) {
@@ -338,10 +386,11 @@ private fun DockActionSlotButton(
         }
     }
 
+    val slotSize = if (compact) 44.dp else 50.dp
     Box(
         modifier = Modifier
             .minimumInteractiveComponentSize()
-            .size(50.dp)
+            .size(slotSize)
             .clip(CircleShape)
             .semantics { contentDescription = action.label }
             .combinedClickable(
@@ -380,6 +429,44 @@ private fun DockActionSlotButton(
                         modifier = Modifier.size(28.dp),
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InvokeSettingsPillButton(
+    settingsCd: String,
+    compact: Boolean,
+    iconOnly: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(percent = 50),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        modifier = Modifier
+            .height(if (iconOnly) 44.dp else 48.dp)
+            .then(if (iconOnly) Modifier.width(44.dp) else Modifier)
+            .semantics { contentDescription = settingsCd },
+    ) {
+        Row(
+            modifier = if (iconOnly) Modifier else Modifier.padding(horizontal = if (compact) 12.dp else 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = if (iconOnly) Arrangement.Center else Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
+        ) {
+            Icon(
+                imageVector = InvokeIcons.Tune,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            if (!iconOnly) {
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.labelLargeEmphasized,
+                    maxLines = 1,
+                )
             }
         }
     }
